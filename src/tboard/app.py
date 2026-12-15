@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import sys
 from pathlib import Path
 
@@ -37,23 +38,32 @@ from tboard.scan import (
     time_ago,
 )
 
-# ── ASCII Logo & Spinner ──────────────────────────────
+# ── ASCII Logo & Animation ────────────────────────────
 
 LOGO_LINES = [
     "▀█▀ █▄▄ █▀█ ▄▀█ █▀█ █▀▄",
     " █  █▄█ █▄█ █▀█ █▀▄ █▄▀",
 ]
 LOGO_FLAT = "\n".join(LOGO_LINES)
-LOGO_CHARS = "".join(LOGO_LINES)
 TAGLINE = "Terminal Project Monitor  v0.1"
 SPINNER = "⣾⣽⣻⢿⡿⣟⣯⣷"
+GLITCH = "░▒▓█▄▀│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╳╲╱⌐¬¦±≡≈"
+REFRESH_INTERVAL = 60  # auto-refresh seconds
+
+# ── Tech display with emoji ───────────────────────────
+
+TECH_ICON: dict[str, str] = {
+    "node": "⬢", "python": "🐍", "dotnet": "◆", "docker": "🐳",
+    "rust": "🦀", "go": "◈", "java": "☕", "obsidian": "💎",
+    "html": "◇", "unknown": "·",
+}
 
 
 # ── Splash Screen ─────────────────────────────────────
 
 
 class SplashScreen(Screen):
-    """Animated typing splash shown while projects are scanned."""
+    """Animated glitch-decrypt splash shown while projects scan."""
 
     DEFAULT_CSS = """
     SplashScreen {
@@ -63,7 +73,7 @@ class SplashScreen(Screen):
     #splash-box {
         width: auto;
         height: auto;
-        min-width: 40;
+        min-width: 42;
         padding: 2 4;
         border: heavy $accent;
         background: $panel;
@@ -87,8 +97,9 @@ class SplashScreen(Screen):
     """
 
     _frame: int = 0
-    _phase: str = "typing"  # typing → waiting → done
+    _phase: str = "glitch"  # glitch → waiting → done
     _scan_done: bool = False
+    GLITCH_FRAMES: int = 35  # frames to fully resolve
 
     def compose(self) -> ComposeResult:
         with Vertical(id="splash-box"):
@@ -97,28 +108,29 @@ class SplashScreen(Screen):
             yield Static("", id="splash-status")
 
     def on_mount(self) -> None:
-        self._timer = self.set_interval(0.03, self._tick)
-        # Safety: auto-dismiss after 8s even if scan hangs
+        self._timer = self.set_interval(0.04, self._tick)
         self.set_timer(8.0, self._force_dismiss)
 
     def _tick(self) -> None:
         self._frame += 1
 
-        if self._phase == "typing":
-            chars = self._frame
-            # Build partial logo with cursor
+        if self._phase == "glitch":
+            # Characters start random, progressively resolve to the real logo
+            progress = min(self._frame / self.GLITCH_FRAMES, 1.0)
             lines: list[str] = []
-            remaining = chars
             for line in LOGO_LINES:
-                if remaining <= 0:
-                    break
-                show = min(remaining, len(line))
-                lines.append(line[:show] + "▌")
-                remaining -= show
+                out: list[str] = []
+                for ch in line:
+                    if ch == " ":
+                        out.append(" ")
+                    elif random.random() < progress:
+                        out.append(ch)
+                    else:
+                        out.append(random.choice(GLITCH))
+                lines.append("".join(out))
             self.query_one("#splash-logo").update("\n".join(lines))
 
-            if chars >= len(LOGO_CHARS):
-                # Logo complete — show final clean version + tagline
+            if self._frame >= self.GLITCH_FRAMES:
                 self.query_one("#splash-logo").update(LOGO_FLAT)
                 self.query_one("#splash-tag").update(TAGLINE)
                 self._phase = "waiting"
@@ -133,10 +145,8 @@ class SplashScreen(Screen):
                 self.set_timer(0.3, self._dismiss)
 
     def scan_complete(self) -> None:
-        """Called by the app when the background scan finishes."""
         self._scan_done = True
-        # If still typing, skip ahead
-        if self._phase == "typing":
+        if self._phase == "glitch":
             self.query_one("#splash-logo").update(LOGO_FLAT)
             self.query_one("#splash-tag").update(TAGLINE)
             self._phase = "waiting"
@@ -153,7 +163,6 @@ class SplashScreen(Screen):
             self._dismiss()
 
     def on_key(self) -> None:
-        """Any keypress skips the splash."""
         self._timer.stop()
         self._dismiss()
 
@@ -248,8 +257,6 @@ class CloneModal(ModalScreen[tuple[str, str | None] | None]):
 
 
 class CleanModal(ModalScreen[list[str] | None]):
-    """Pick cache dirs to clean for one project."""
-
     DEFAULT_CSS = """
     CleanModal { align: center middle; }
     #clean-box {
@@ -290,8 +297,6 @@ class CleanModal(ModalScreen[list[str] | None]):
 
 
 class ConfirmModal(ModalScreen[bool]):
-    """Simple yes/no confirmation."""
-
     DEFAULT_CSS = """
     ConfirmModal { align: center middle; }
     #confirm-box {
@@ -356,7 +361,7 @@ class TboardApp(App):
     }
     #sort-label {
         width: auto;
-        min-width: 20;
+        min-width: 22;
         padding: 1 2;
         content-align: center middle;
         color: $text-muted;
@@ -389,6 +394,8 @@ class TboardApp(App):
         self.sort_index: int = 0
         self.sort_asc: bool = True
         self._splash: SplashScreen | None = None
+        self._countdown: int = REFRESH_INTERVAL
+        self._last_width: int = 0
 
     # ── Compose ────────────────────────────────────────
 
@@ -402,21 +409,56 @@ class TboardApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
-        table = self.query_one(DataTable)
-        table.add_column("#", width=4, key="idx")
-        table.add_column("Project", width=18, key="name")
-        table.add_column("Tech", width=10, key="tech")
-        table.add_column("Branch", width=16, key="branch")
-        table.add_column("Status", width=8, key="status")
-        table.add_column("↑↓", width=8, key="ab")
-        table.add_column("Graph", width=10, key="graph")
-        table.add_column("Size", width=12, key="size")
-        table.add_column("Modified", width=10, key="modified")
+        self._rebuild_columns()
+        self._last_width = self.size.width
 
         # Show splash, start scanning in background
         self._splash = SplashScreen()
         self.push_screen(self._splash)
         self._do_scan()
+
+        # Auto-refresh countdown (ticks every second)
+        self.set_interval(1, self._tick_countdown)
+
+    # ── Responsive columns ─────────────────────────────
+
+    def _rebuild_columns(self) -> None:
+        """Add columns based on current terminal width."""
+        table = self.query_one(DataTable)
+        table.clear(columns=True)
+        w = self.size.width
+
+        table.add_column("#", width=4, key="idx")
+        table.add_column("Project", width=16, key="name")
+        table.add_column("Tech", width=10, key="tech")
+        table.add_column("Branch", width=14, key="branch")
+        table.add_column("Status", width=9, key="status")
+        if w > 85:
+            table.add_column("↑↓", width=8, key="ab")
+        if w > 105:
+            table.add_column("Graph", width=10, key="graph")
+        # Size gets a wider column for the bar
+        table.add_column("Size", width=20 if w > 100 else 12, key="size")
+        if w > 95:
+            table.add_column("Modified", width=10, key="modified")
+
+    def on_resize(self) -> None:
+        w = self.size.width
+        # Only rebuild if width changed significantly (avoids flicker)
+        if abs(w - self._last_width) > 10:
+            self._last_width = w
+            self._rebuild_columns()
+            self._update_table()
+
+    # ── Auto-refresh countdown ─────────────────────────
+
+    def _tick_countdown(self) -> None:
+        self._countdown -= 1
+        if self._countdown <= 0:
+            self._countdown = REFRESH_INTERVAL
+            self._do_scan()
+        # Update subtitle with countdown
+        self.sub_title = f"Next refresh in {self._countdown}s"
 
     # ── Scanning ───────────────────────────────────────
 
@@ -426,12 +468,12 @@ class TboardApp(App):
         self.call_from_thread(self._on_scan_done)
 
     def _on_scan_done(self) -> None:
+        self._countdown = REFRESH_INTERVAL
         self._update_stats()
         self._update_table()
         if self._splash:
             self._splash.scan_complete()
             self._splash = None
-        # Focus the table once splash is gone
         self.set_timer(0.5, self._focus_table)
 
     def _focus_table(self) -> None:
@@ -440,7 +482,7 @@ class TboardApp(App):
         except Exception:
             pass
 
-    # ── Data ───────────────────────────────────────────
+    # ── Data helpers ───────────────────────────────────
 
     def _get_filtered(self) -> list[Project]:
         projects = self.projects
@@ -469,17 +511,32 @@ class TboardApp(App):
 
         return sorted(projects, key=sort_fn, reverse=not self.sort_asc)
 
+    @staticmethod
+    def _size_bar(value: int, max_val: int, width: int = 8) -> Text:
+        """Render a mini bar + size label."""
+        if max_val <= 0:
+            return Text(fmt_bytes(value))
+        ratio = min(value / max_val, 1.0) if max_val else 0
+        filled = round(ratio * width)
+        bar = Text()
+        bar.append("█" * filled, style="cyan")
+        bar.append("░" * (width - filled), style="dim")
+        bar.append(f" {fmt_bytes(value)}")
+        return bar
+
     def _update_stats(self) -> None:
         total = len(self.projects)
         git_cnt = sum(1 for p in self.projects if p.git)
         graph_cnt = sum(1 for p in self.projects if p.graphify)
         nodes = sum(p.graphify.nodes for p in self.projects if p.graphify)
         disk = sum(p.size for p in self.projects)
+        dirty_cnt = sum(1 for p in self.projects if p.git and p.git.dirty)
         nodes_str = f"{nodes / 1000:.1f}k" if nodes > 999 else str(nodes)
         self.query_one("#stats-bar", Static).update(
             f"⚡ [bold]Tboard[/bold]  │  "
             f"Projects [cyan]{total}[/cyan]  │  "
             f"Git [green]{git_cnt}[/green]  │  "
+            f"Dirty [bold red]{dirty_cnt}[/bold red]  │  "
             f"Graphified [magenta]{graph_cnt}[/magenta]  │  "
             f"Nodes [yellow]{nodes_str}[/yellow]  │  "
             f"Disk [blue]{fmt_bytes(disk)}[/blue]"
@@ -487,51 +544,72 @@ class TboardApp(App):
 
     def _update_table(self) -> None:
         table = self.query_one(DataTable)
+        w = self.size.width
+        show_ab = w > 85
+        show_graph = w > 105
+        show_modified = w > 95
+        wide_size = w > 100
+
         table.clear()
         filtered = self._get_filtered()
+        max_size = max((p.size for p in filtered), default=1) or 1
 
         for i, p in enumerate(filtered, 1):
-            # Tech badges
+            # Tech — emoji + colored label
             techs = Text()
             for tech in p.tech:
-                techs.append(TECH_LABEL.get(tech, tech), style=TECH_STYLE.get(tech, "dim"))
+                icon = TECH_ICON.get(tech, "·")
+                label = TECH_LABEL.get(tech, tech)
+                techs.append(f"{icon}{label}", style=TECH_STYLE.get(tech, "dim"))
                 techs.append(" ")
 
-            # Git
-            branch: Text | str = Text("-", style="dim")
-            status: Text | str = Text("-", style="dim")
-            ab: Text | str = Text("-", style="dim")
+            # Git status — colored dots
+            branch: Text | str = Text("—", style="dim")
+            status: Text | str = Text("○", style="dim")
+            ab: Text | str = Text("—", style="dim")
             if p.git:
-                branch = Text(p.git.branch[:15])
+                branch = Text(p.git.branch[:14])
                 if p.git.dirty is True:
-                    status = Text("dirty", style="bold red")
+                    status = Text("● dirty", style="bold red")
                 elif p.git.dirty is False:
-                    status = Text("clean", style="green")
+                    status = Text("● clean", style="green")
+                else:
+                    status = Text("○ ???", style="dim")
                 parts: list[str] = []
                 if p.git.ahead:
                     parts.append(f"↑{p.git.ahead}")
                 if p.git.behind:
                     parts.append(f"↓{p.git.behind}")
-                ab = Text(" ".join(parts)) if parts else Text("-", style="dim")
+                ab = Text(" ".join(parts)) if parts else Text("—", style="dim")
 
             # Graph
-            graph: Text | str = Text("-", style="dim")
+            graph: Text | str = Text("—", style="dim")
             if p.graphify:
                 n = p.graphify.nodes
                 graph = Text(f"✓ {n}" if n else "✓", style="magenta")
 
-            # Size
-            size_text = Text(fmt_bytes(p.size))
+            # Size — bar + label
+            if wide_size:
+                size_text = self._size_bar(p.size, max_size)
+            else:
+                size_text = Text(fmt_bytes(p.size))
             if p.has_node_modules:
                 size_text.append(" ⚠", style="yellow")
 
             # Modified
             mod = time_ago(p.modified)
 
-            table.add_row(
-                str(i), p.name, techs, branch, status, ab, graph, size_text, mod,
-                key=p.name,
-            )
+            # Build row based on visible columns
+            row: list[str | Text] = [str(i), p.name, techs, branch, status]
+            if show_ab:
+                row.append(ab)
+            if show_graph:
+                row.append(graph)
+            row.append(size_text)
+            if show_modified:
+                row.append(mod)
+
+            table.add_row(*row, key=p.name)
 
         # Sort indicator
         key = self.SORT_KEYS[self.sort_index]
@@ -541,6 +619,7 @@ class TboardApp(App):
     # ── Key Actions ────────────────────────────────────
 
     def action_refresh(self) -> None:
+        self._countdown = REFRESH_INTERVAL
         self.notify("Scanning...")
         self._do_scan()
 
