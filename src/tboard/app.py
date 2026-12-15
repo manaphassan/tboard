@@ -56,7 +56,7 @@ REFRESH_INTERVAL = 60
 TECH_ICON: dict[str, str] = {
     "node": "⬢", "python": "🐍", "dotnet": "◆", "docker": "🐳",
     "rust": "🦀", "go": "◈", "java": "☕", "obsidian": "💎",
-    "html": "◇", "unknown": "·",
+    "html": "◇", "unknown": "○",
 }
 
 
@@ -198,8 +198,11 @@ class SplashScreen(Screen):
     def scan_complete(self) -> None:
         self._scan_done = True
         if self._phase == "glitch":
-            self.query_one("#splash-logo").update(LOGO_FLAT)
-            self.query_one("#splash-tag").update(TAGLINE)
+            try:
+                self.query_one("#splash-logo").update(LOGO_FLAT)
+                self.query_one("#splash-tag").update(TAGLINE)
+            except Exception:
+                pass
             self._phase = "waiting"
 
     def _dismiss(self) -> None:
@@ -449,7 +452,10 @@ class TboardApp(App):
         self._start_metric_animation()
         self._rebuild_cards()
         if self._splash:
-            self._splash.scan_complete()
+            try:
+                self._splash.scan_complete()
+            except Exception:
+                pass
             self._splash = None
         self.set_timer(0.6, self._focus_list)
 
@@ -533,61 +539,71 @@ class TboardApp(App):
         return sorted(projects, key=sort_fn, reverse=not self.sort_asc)
 
     @staticmethod
-    def _size_bar(value: int, max_val: int, width: int = 20) -> Text:
-        if max_val <= 0:
-            return Text(fmt_bytes(value))
-        ratio = min(value / max_val, 1.0)
+    def _size_bar(value: int, max_val: int, width: int = 16) -> Text:
+        """Log-scale size bar so outliers don't flatten the rest."""
+        import math
+        if max_val <= 0 or value <= 0:
+            bar = Text()
+            bar.append("░" * width, style="dim")
+            bar.append(f" {fmt_bytes(value)}")
+            return bar
+        # Log scale: log(value)/log(max) gives much better distribution
+        log_ratio = math.log(max(value, 1)) / math.log(max(max_val, 2))
+        ratio = min(max(log_ratio, 0.0), 1.0)
         filled = round(ratio * width)
         bar = Text()
-        bar.append("█" * filled, style="cyan")
+        # Gradient: low=dim cyan, mid=cyan, high=bold cyan
+        if filled > 0:
+            lo = min(filled, width // 3)
+            mid = min(filled - lo, width // 3)
+            hi = filled - lo - mid
+            bar.append("█" * lo, style="dark_cyan")
+            bar.append("█" * mid, style="cyan")
+            bar.append("█" * hi, style="bold cyan")
         bar.append("░" * (width - filled), style="dim")
         bar.append(f" {fmt_bytes(value)}")
         return bar
 
     def _build_card(self, p: Project, max_size: int) -> Text:
-        """Build Rich Text content for one project card."""
+        """Build 2-line compact card with visual priority for dirty/behind."""
         t = Text()
+        is_dirty = p.git and p.git.dirty is True
+        is_behind = p.git and p.git.behind
 
-        # Line 1: icon + name + tech badges
-        for tech in p.tech:
-            icon = TECH_ICON.get(tech, "·")
-            t.append(f" {icon}", style=TECH_STYLE.get(tech, "dim"))
-        t.append(f"  {p.name}", style="bold")
-        t.append("  ")
-        for tech in p.tech:
-            label = TECH_LABEL.get(tech, tech)
-            t.append(label, style=TECH_STYLE.get(tech, "dim"))
-            t.append(" ")
-        t.append("\n")
-
-        # Line 2: git status + graph + modified
-        t.append("    ")
-        if p.git:
-            t.append(p.git.branch[:16], style="cyan")
-            t.append("  ")
-            if p.git.dirty is True:
-                t.append("● dirty", style="bold red")
-            elif p.git.dirty is False:
-                t.append("● clean", style="green")
-            else:
-                t.append("○ ???", style="dim")
-            if p.git.ahead:
-                t.append(f"  ↑{p.git.ahead}", style="yellow")
-            if p.git.behind:
-                t.append(f"  ↓{p.git.behind}", style="red")
+        # Line 1: status dot + name + git info + tech icon (right)
+        if is_dirty:
+            t.append(" ● ", style="bold red")
+        elif p.git and p.git.dirty is False:
+            t.append(" ● ", style="green")
         else:
-            t.append("no git", style="dim")
+            t.append("   ")
+
+        t.append(p.name, style="bold")
+        t.append("  ")
+
+        if p.git:
+            t.append(p.git.branch[:14], style="cyan")
+            if p.git.ahead:
+                t.append(f" ↑{p.git.ahead}", style="bold yellow")
+            if p.git.behind:
+                t.append(f" ↓{p.git.behind}", style="bold red")
 
         if p.graphify and p.graphify.nodes:
             nodes = p.graphify.nodes
             ns = f"{nodes / 1000:.1f}k" if nodes > 999 else str(nodes)
-            t.append(f"    ✓ {ns} nodes", style="magenta")
+            t.append(f"  ✓{ns}", style="magenta")
 
-        t.append(f"    {time_ago(p.modified)}", style="dim")
+        t.append(f"  {time_ago(p.modified)}", style="dim")
+
+        # Tech icon pushed to end of line 1
+        for tech in p.tech:
+            icon = TECH_ICON.get(tech, "")
+            if icon and tech != "unknown":
+                t.append(f"  {icon}", style=TECH_STYLE.get(tech, "dim"))
         t.append("\n")
 
-        # Line 3: size bar
-        t.append("    ")
+        # Line 2: size bar + size text + warnings
+        t.append("   ")
         t.append_text(self._size_bar(p.size, max_size))
         if p.has_node_modules:
             t.append(" ⚠", style="yellow")
