@@ -93,7 +93,7 @@ pip install .
 pip install -e .
 
 # from git (once published)
-pip install git+https://github.com/USER/tboard.git
+pip install git+https://github.com/manaphassan/tboard.git
 
 # recommended — isolated install with pipx
 pipx install .

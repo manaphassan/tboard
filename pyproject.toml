@@ -30,9 +30,9 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/USER/tboard"
-Repository = "https://github.com/USER/tboard"
-Issues = "https://github.com/USER/tboard/issues"
+Homepage = "https://github.com/manaphassan/tboard"
+Repository = "https://github.com/manaphassan/tboard"
+Issues = "https://github.com/manaphassan/tboard/issues"
 
 [project.scripts]
 tboard = "tboard.app:main"
