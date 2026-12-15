@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -15,14 +17,15 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
-    DataTable,
     Footer,
     Header,
     Input,
     Label,
+    OptionList,
     Select,
     Static,
 )
+from textual.widgets.option_list import Option
 
 from tboard.scan import (
     CLEANABLE,
@@ -38,7 +41,7 @@ from tboard.scan import (
     time_ago,
 )
 
-# ── ASCII Logo & Animation ────────────────────────────
+# ── Constants ─────────────────────────────────────────
 
 LOGO_LINES = [
     "▀█▀ █▄▄ █▀█ ▄▀█ █▀█ █▀▄",
@@ -48,9 +51,7 @@ LOGO_FLAT = "\n".join(LOGO_LINES)
 TAGLINE = "Terminal Project Monitor  v0.1"
 SPINNER = "⣾⣽⣻⢿⡿⣟⣯⣷"
 GLITCH = "░▒▓█▄▀│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╳╲╱⌐¬¦±≡≈"
-REFRESH_INTERVAL = 60  # auto-refresh seconds
-
-# ── Tech display with emoji ───────────────────────────
+REFRESH_INTERVAL = 60
 
 TECH_ICON: dict[str, str] = {
     "node": "⬢", "python": "🐍", "dotnet": "◆", "docker": "🐳",
@@ -59,11 +60,72 @@ TECH_ICON: dict[str, str] = {
 }
 
 
+# ── MetricBox Widget ──────────────────────────────────
+
+
+class MetricBox(Static):
+    """Single stat card with animated counter."""
+
+    DEFAULT_CSS = """
+    MetricBox {
+        width: 1fr;
+        height: 5;
+        content-align: center middle;
+        text-align: center;
+        border: round $primary-lighten-2;
+        margin: 0 1;
+    }
+    MetricBox.--flash {
+        border: round $accent;
+    }
+    """
+
+    def __init__(self, label: str, color: str = "cyan", **kwargs: object) -> None:
+        super().__init__(**kwargs)
+        self._label = label
+        self._color = color
+        self._target: int = 0
+        self._current: int = 0
+        self._is_bytes: bool = False
+
+    def set_value(self, value: int, is_bytes: bool = False) -> None:
+        self._target = value
+        self._current = 0
+        self._is_bytes = is_bytes
+
+    def animate_tick(self) -> bool:
+        """Advance counter toward target. Returns True when done."""
+        if self._current >= self._target:
+            return True
+        step = max(1, (self._target - self._current) // 4)
+        self._current = min(self._current + step, self._target)
+        self._render_value()
+        return self._current >= self._target
+
+    def set_immediate(self, value: int, is_bytes: bool = False) -> None:
+        self._target = value
+        self._current = value
+        self._is_bytes = is_bytes
+        self._render_value()
+
+    def _render_value(self) -> None:
+        v = self._current
+        if self._is_bytes:
+            s = fmt_bytes(v)
+        elif v > 999_999:
+            s = f"{v / 1_000_000:.1f}M"
+        elif v > 999:
+            s = f"{v / 1000:.1f}k"
+        else:
+            s = str(v)
+        self.update(f"[bold {self._color}]{s}[/bold {self._color}]\n[dim]{self._label}[/dim]")
+
+
 # ── Splash Screen ─────────────────────────────────────
 
 
 class SplashScreen(Screen):
-    """Animated glitch-decrypt splash shown while projects scan."""
+    """Glitch-decrypt splash shown while projects scan."""
 
     DEFAULT_CSS = """
     SplashScreen {
@@ -97,9 +159,9 @@ class SplashScreen(Screen):
     """
 
     _frame: int = 0
-    _phase: str = "glitch"  # glitch → waiting → done
+    _phase: str = "glitch"
     _scan_done: bool = False
-    GLITCH_FRAMES: int = 35  # frames to fully resolve
+    GLITCH_FRAMES: int = 35
 
     def compose(self) -> ComposeResult:
         with Vertical(id="splash-box"):
@@ -113,29 +175,18 @@ class SplashScreen(Screen):
 
     def _tick(self) -> None:
         self._frame += 1
-
         if self._phase == "glitch":
-            # Characters start random, progressively resolve to the real logo
             progress = min(self._frame / self.GLITCH_FRAMES, 1.0)
             lines: list[str] = []
             for line in LOGO_LINES:
-                out: list[str] = []
-                for ch in line:
-                    if ch == " ":
-                        out.append(" ")
-                    elif random.random() < progress:
-                        out.append(ch)
-                    else:
-                        out.append(random.choice(GLITCH))
+                out = [ch if ch == " " or random.random() < progress else random.choice(GLITCH) for ch in line]
                 lines.append("".join(out))
             self.query_one("#splash-logo").update("\n".join(lines))
-
             if self._frame >= self.GLITCH_FRAMES:
                 self.query_one("#splash-logo").update(LOGO_FLAT)
                 self.query_one("#splash-tag").update(TAGLINE)
                 self._phase = "waiting"
                 self._frame = 0
-
         elif self._phase == "waiting":
             ch = SPINNER[self._frame % len(SPINNER)]
             self.query_one("#splash-status").update(f" {ch}  Scanning projects... ")
@@ -173,13 +224,7 @@ class SplashScreen(Screen):
 class CreateModal(ModalScreen[tuple[str, str] | None]):
     DEFAULT_CSS = """
     CreateModal { align: center middle; }
-    #create-box {
-        width: 55;
-        height: auto;
-        padding: 1 2;
-        border: thick $accent;
-        background: $panel;
-    }
+    #create-box { width: 55; height: auto; padding: 1 2; border: thick $accent; background: $panel; }
     #create-box Label { margin: 1 0 0 0; }
     .modal-buttons { margin-top: 1; height: 3; }
     """
@@ -193,8 +238,7 @@ class CreateModal(ModalScreen[tuple[str, str] | None]):
             yield Label("Template:")
             yield Select[str](
                 [("Empty", "empty"), ("Node.js", "node"), ("Python", "python"), (".NET", "dotnet")],
-                value="empty",
-                id="tpl-select",
+                value="empty", id="tpl-select",
             )
             with Horizontal(classes="modal-buttons"):
                 yield Button("Create", variant="primary", id="ok")
@@ -218,13 +262,7 @@ class CreateModal(ModalScreen[tuple[str, str] | None]):
 class CloneModal(ModalScreen[tuple[str, str | None] | None]):
     DEFAULT_CSS = """
     CloneModal { align: center middle; }
-    #clone-box {
-        width: 65;
-        height: auto;
-        padding: 1 2;
-        border: thick $accent;
-        background: $panel;
-    }
+    #clone-box { width: 65; height: auto; padding: 1 2; border: thick $accent; background: $panel; }
     #clone-box Label { margin: 1 0 0 0; }
     .modal-buttons { margin-top: 1; height: 3; }
     """
@@ -259,13 +297,7 @@ class CloneModal(ModalScreen[tuple[str, str | None] | None]):
 class CleanModal(ModalScreen[list[str] | None]):
     DEFAULT_CSS = """
     CleanModal { align: center middle; }
-    #clean-box {
-        width: 48;
-        height: auto;
-        padding: 1 2;
-        border: thick $accent;
-        background: $panel;
-    }
+    #clean-box { width: 48; height: auto; padding: 1 2; border: thick $accent; background: $panel; }
     .clean-item { height: 1; }
     .modal-buttons { margin-top: 1; height: 3; }
     """
@@ -287,10 +319,7 @@ class CleanModal(ModalScreen[list[str] | None]):
                 yield Button("Cancel", id="cancel")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "ok":
-            self.dismiss(list(self.available))
-        else:
-            self.dismiss(None)
+        self.dismiss(list(self.available) if event.button.id == "ok" else None)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -299,13 +328,7 @@ class CleanModal(ModalScreen[list[str] | None]):
 class ConfirmModal(ModalScreen[bool]):
     DEFAULT_CSS = """
     ConfirmModal { align: center middle; }
-    #confirm-box {
-        width: 50;
-        height: auto;
-        padding: 1 2;
-        border: thick $warning;
-        background: $panel;
-    }
+    #confirm-box { width: 50; height: auto; padding: 1 2; border: thick $warning; background: $panel; }
     .modal-buttons { margin-top: 1; height: 3; }
     """
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
@@ -336,45 +359,39 @@ class TboardApp(App):
     SUB_TITLE = "Terminal Project Monitor"
 
     DEFAULT_CSS = """
-    Screen {
-        background: $surface;
-    }
-    #stats-bar {
+    Screen { background: $surface; }
+
+    #metrics-bar {
         dock: top;
-        height: 3;
-        background: $primary-background;
-        padding: 0 2;
-        content-align: center middle;
+        height: 5;
+        padding: 0 0;
     }
+    #metrics-bar Horizontal { height: 5; }
+
     #search-bar {
         dock: top;
         height: 3;
         padding: 0 1;
         background: $panel;
     }
-    #search-bar Horizontal {
-        height: 3;
-    }
-    #search-input {
-        width: 1fr;
-        margin-right: 1;
-    }
+    #search-bar Horizontal { height: 3; }
+    #search-input { width: 1fr; margin-right: 1; }
     #sort-label {
         width: auto;
-        min-width: 22;
+        min-width: 26;
         padding: 1 2;
         content-align: center middle;
         color: $text-muted;
     }
-    DataTable {
-        height: 1fr;
-    }
+
+    #project-list { height: 1fr; }
     """
 
     BINDINGS = [
         Binding("r", "refresh", "Refresh"),
         Binding("slash", "search", "Search"),
         Binding("s", "cycle_sort", "Sort"),
+        Binding("e", "open_editor", "Editor"),
         Binding("n", "new_project", "New"),
         Binding("c", "clone_repo", "Clone"),
         Binding("d", "clean_cache", "Clean"),
@@ -390,75 +407,35 @@ class TboardApp(App):
         self.workspace = workspace
         self.skip_dirs = skip_dirs
         self.projects: list[Project] = []
+        self._filtered: list[Project] = []
         self.search_query: str = ""
         self.sort_index: int = 0
         self.sort_asc: bool = True
         self._splash: SplashScreen | None = None
         self._countdown: int = REFRESH_INTERVAL
-        self._last_width: int = 0
+        self._metric_timer: object | None = None
 
-    # ── Compose ────────────────────────────────────────
+    # ── Layout ─────────────────────────────────────────
 
     def compose(self) -> ComposeResult:
         yield Header()
-        yield Static("", id="stats-bar")
+        with Horizontal(id="metrics-bar"):
+            yield MetricBox("Projects", "cyan", id="m-projects")
+            yield MetricBox("Git Repos", "green", id="m-git")
+            yield MetricBox("Dirty", "red", id="m-dirty")
+            yield MetricBox("Graph Nodes", "yellow", id="m-nodes")
+            yield MetricBox("Disk", "blue", id="m-disk")
         with Horizontal(id="search-bar"):
             yield Input(placeholder="Search projects...  (press / to focus)", id="search-input")
             yield Static("Sort: name ↑", id="sort-label")
-        yield DataTable(id="project-table", cursor_type="row")
+        yield OptionList(id="project-list")
         yield Footer()
 
     def on_mount(self) -> None:
-        self._rebuild_columns()
-        self._last_width = self.size.width
-
-        # Show splash, start scanning in background
         self._splash = SplashScreen()
         self.push_screen(self._splash)
         self._do_scan()
-
-        # Auto-refresh countdown (ticks every second)
         self.set_interval(1, self._tick_countdown)
-
-    # ── Responsive columns ─────────────────────────────
-
-    def _rebuild_columns(self) -> None:
-        """Add columns based on current terminal width."""
-        table = self.query_one(DataTable)
-        table.clear(columns=True)
-        w = self.size.width
-
-        table.add_column("#", width=4, key="idx")
-        table.add_column("Project", width=16, key="name")
-        table.add_column("Tech", width=10, key="tech")
-        table.add_column("Branch", width=14, key="branch")
-        table.add_column("Status", width=9, key="status")
-        if w > 85:
-            table.add_column("↑↓", width=8, key="ab")
-        if w > 105:
-            table.add_column("Graph", width=10, key="graph")
-        # Size gets a wider column for the bar
-        table.add_column("Size", width=20 if w > 100 else 12, key="size")
-        if w > 95:
-            table.add_column("Modified", width=10, key="modified")
-
-    def on_resize(self) -> None:
-        w = self.size.width
-        # Only rebuild if width changed significantly (avoids flicker)
-        if abs(w - self._last_width) > 10:
-            self._last_width = w
-            self._rebuild_columns()
-            self._update_table()
-
-    # ── Auto-refresh countdown ─────────────────────────
-
-    def _tick_countdown(self) -> None:
-        self._countdown -= 1
-        if self._countdown <= 0:
-            self._countdown = REFRESH_INTERVAL
-            self._do_scan()
-        # Update subtitle with countdown
-        self.sub_title = f"Next refresh in {self._countdown}s"
 
     # ── Scanning ───────────────────────────────────────
 
@@ -469,54 +446,97 @@ class TboardApp(App):
 
     def _on_scan_done(self) -> None:
         self._countdown = REFRESH_INTERVAL
-        self._update_stats()
-        self._update_table()
+        self._start_metric_animation()
+        self._rebuild_cards()
         if self._splash:
             self._splash.scan_complete()
             self._splash = None
-        self.set_timer(0.5, self._focus_table)
+        self.set_timer(0.6, self._focus_list)
 
-    def _focus_table(self) -> None:
+    def _focus_list(self) -> None:
         try:
-            self.query_one(DataTable).focus()
+            self.query_one("#project-list", OptionList).focus()
         except Exception:
             pass
 
-    # ── Data helpers ───────────────────────────────────
+    # ── Metric animation ───────────────────────────────
+
+    def _start_metric_animation(self) -> None:
+        total = len(self.projects)
+        git_cnt = sum(1 for p in self.projects if p.git)
+        dirty = sum(1 for p in self.projects if p.git and p.git.dirty)
+        nodes = sum(p.graphify.nodes for p in self.projects if p.graphify)
+        disk = sum(p.size for p in self.projects)
+
+        self.query_one("#m-projects", MetricBox).set_value(total)
+        self.query_one("#m-git", MetricBox).set_value(git_cnt)
+        self.query_one("#m-dirty", MetricBox).set_value(dirty)
+        self.query_one("#m-nodes", MetricBox).set_value(nodes)
+        self.query_one("#m-disk", MetricBox).set_value(disk, is_bytes=True)
+
+        # Flash borders
+        for box in self.query(MetricBox):
+            box.add_class("--flash")
+        self.set_timer(0.6, self._remove_flash)
+
+        # Start counter animation
+        if self._metric_timer:
+            try:
+                self._metric_timer.stop()  # type: ignore[union-attr]
+            except Exception:
+                pass
+        self._metric_timer = self.set_interval(0.05, self._animate_metrics)
+
+    def _animate_metrics(self) -> None:
+        all_done = all(box.animate_tick() for box in self.query(MetricBox))
+        if all_done and self._metric_timer:
+            try:
+                self._metric_timer.stop()  # type: ignore[union-attr]
+            except Exception:
+                pass
+            self._metric_timer = None
+
+    def _remove_flash(self) -> None:
+        for box in self.query(MetricBox):
+            box.remove_class("--flash")
+
+    # ── Auto-refresh ───────────────────────────────────
+
+    def _tick_countdown(self) -> None:
+        self._countdown -= 1
+        if self._countdown <= 0:
+            self._countdown = REFRESH_INTERVAL
+            self._do_scan()
+        self.sub_title = f"Next refresh in {self._countdown}s"
+
+    # ── Card rendering ─────────────────────────────────
 
     def _get_filtered(self) -> list[Project]:
         projects = self.projects
         if self.search_query:
             q = self.search_query.lower()
             projects = [
-                p
-                for p in projects
+                p for p in projects
                 if q in p.name.lower()
                 or any(q in t for t in p.tech)
                 or (p.git is not None and q in p.git.branch.lower())
             ]
-
         key = self.SORT_KEYS[self.sort_index]
 
         def sort_fn(p: Project) -> object:
-            if key == "name":
-                return p.name.lower()
-            if key == "size":
-                return -(p.size or 0)
-            if key == "modified":
-                return -(p.modified.timestamp() if p.modified else 0)
-            if key == "nodes":
-                return -(p.graphify.nodes if p.graphify else 0)
+            if key == "name":    return p.name.lower()
+            if key == "size":    return -(p.size or 0)
+            if key == "modified": return -(p.modified.timestamp() if p.modified else 0)
+            if key == "nodes":   return -(p.graphify.nodes if p.graphify else 0)
             return p.name.lower()
 
         return sorted(projects, key=sort_fn, reverse=not self.sort_asc)
 
     @staticmethod
-    def _size_bar(value: int, max_val: int, width: int = 8) -> Text:
-        """Render a mini bar + size label."""
+    def _size_bar(value: int, max_val: int, width: int = 20) -> Text:
         if max_val <= 0:
             return Text(fmt_bytes(value))
-        ratio = min(value / max_val, 1.0) if max_val else 0
+        ratio = min(value / max_val, 1.0)
         filled = round(ratio * width)
         bar = Text()
         bar.append("█" * filled, style="cyan")
@@ -524,97 +544,90 @@ class TboardApp(App):
         bar.append(f" {fmt_bytes(value)}")
         return bar
 
-    def _update_stats(self) -> None:
-        total = len(self.projects)
-        git_cnt = sum(1 for p in self.projects if p.git)
-        graph_cnt = sum(1 for p in self.projects if p.graphify)
-        nodes = sum(p.graphify.nodes for p in self.projects if p.graphify)
-        disk = sum(p.size for p in self.projects)
-        dirty_cnt = sum(1 for p in self.projects if p.git and p.git.dirty)
-        nodes_str = f"{nodes / 1000:.1f}k" if nodes > 999 else str(nodes)
-        self.query_one("#stats-bar", Static).update(
-            f"⚡ [bold]Tboard[/bold]  │  "
-            f"Projects [cyan]{total}[/cyan]  │  "
-            f"Git [green]{git_cnt}[/green]  │  "
-            f"Dirty [bold red]{dirty_cnt}[/bold red]  │  "
-            f"Graphified [magenta]{graph_cnt}[/magenta]  │  "
-            f"Nodes [yellow]{nodes_str}[/yellow]  │  "
-            f"Disk [blue]{fmt_bytes(disk)}[/blue]"
-        )
+    def _build_card(self, p: Project, max_size: int) -> Text:
+        """Build Rich Text content for one project card."""
+        t = Text()
 
-    def _update_table(self) -> None:
-        table = self.query_one(DataTable)
-        w = self.size.width
-        show_ab = w > 85
-        show_graph = w > 105
-        show_modified = w > 95
-        wide_size = w > 100
+        # Line 1: icon + name + tech badges
+        for tech in p.tech:
+            icon = TECH_ICON.get(tech, "·")
+            t.append(f" {icon}", style=TECH_STYLE.get(tech, "dim"))
+        t.append(f"  {p.name}", style="bold")
+        t.append("  ")
+        for tech in p.tech:
+            label = TECH_LABEL.get(tech, tech)
+            t.append(label, style=TECH_STYLE.get(tech, "dim"))
+            t.append(" ")
+        t.append("\n")
 
-        table.clear()
-        filtered = self._get_filtered()
-        max_size = max((p.size for p in filtered), default=1) or 1
-
-        for i, p in enumerate(filtered, 1):
-            # Tech — emoji + colored label
-            techs = Text()
-            for tech in p.tech:
-                icon = TECH_ICON.get(tech, "·")
-                label = TECH_LABEL.get(tech, tech)
-                techs.append(f"{icon}{label}", style=TECH_STYLE.get(tech, "dim"))
-                techs.append(" ")
-
-            # Git status — colored dots
-            branch: Text | str = Text("—", style="dim")
-            status: Text | str = Text("○", style="dim")
-            ab: Text | str = Text("—", style="dim")
-            if p.git:
-                branch = Text(p.git.branch[:14])
-                if p.git.dirty is True:
-                    status = Text("● dirty", style="bold red")
-                elif p.git.dirty is False:
-                    status = Text("● clean", style="green")
-                else:
-                    status = Text("○ ???", style="dim")
-                parts: list[str] = []
-                if p.git.ahead:
-                    parts.append(f"↑{p.git.ahead}")
-                if p.git.behind:
-                    parts.append(f"↓{p.git.behind}")
-                ab = Text(" ".join(parts)) if parts else Text("—", style="dim")
-
-            # Graph
-            graph: Text | str = Text("—", style="dim")
-            if p.graphify:
-                n = p.graphify.nodes
-                graph = Text(f"✓ {n}" if n else "✓", style="magenta")
-
-            # Size — bar + label
-            if wide_size:
-                size_text = self._size_bar(p.size, max_size)
+        # Line 2: git status + graph + modified
+        t.append("    ")
+        if p.git:
+            t.append(p.git.branch[:16], style="cyan")
+            t.append("  ")
+            if p.git.dirty is True:
+                t.append("● dirty", style="bold red")
+            elif p.git.dirty is False:
+                t.append("● clean", style="green")
             else:
-                size_text = Text(fmt_bytes(p.size))
-            if p.has_node_modules:
-                size_text.append(" ⚠", style="yellow")
+                t.append("○ ???", style="dim")
+            if p.git.ahead:
+                t.append(f"  ↑{p.git.ahead}", style="yellow")
+            if p.git.behind:
+                t.append(f"  ↓{p.git.behind}", style="red")
+        else:
+            t.append("no git", style="dim")
 
-            # Modified
-            mod = time_ago(p.modified)
+        if p.graphify and p.graphify.nodes:
+            nodes = p.graphify.nodes
+            ns = f"{nodes / 1000:.1f}k" if nodes > 999 else str(nodes)
+            t.append(f"    ✓ {ns} nodes", style="magenta")
 
-            # Build row based on visible columns
-            row: list[str | Text] = [str(i), p.name, techs, branch, status]
-            if show_ab:
-                row.append(ab)
-            if show_graph:
-                row.append(graph)
-            row.append(size_text)
-            if show_modified:
-                row.append(mod)
+        t.append(f"    {time_ago(p.modified)}", style="dim")
+        t.append("\n")
 
-            table.add_row(*row, key=p.name)
+        # Line 3: size bar
+        t.append("    ")
+        t.append_text(self._size_bar(p.size, max_size))
+        if p.has_node_modules:
+            t.append(" ⚠", style="yellow")
 
-        # Sort indicator
+        return t
+
+    def _rebuild_cards(self) -> None:
+        ol = self.query_one("#project-list", OptionList)
+        old_idx = ol.highlighted
+
+        ol.clear_options()
+        self._filtered = self._get_filtered()
+        max_size = max((p.size for p in self._filtered), default=1) or 1
+
+        for p in self._filtered:
+            ol.add_option(Option(self._build_card(p, max_size), id=p.name))
+
+        # Restore selection
+        if old_idx is not None and self._filtered:
+            ol.highlighted = min(old_idx, len(self._filtered) - 1)
+
+        # Sort label
         key = self.SORT_KEYS[self.sort_index]
         arrow = "↑" if self.sort_asc else "↓"
-        self.query_one("#sort-label", Static).update(f"Sort: {key} {arrow}")
+        count = len(self._filtered)
+        total = len(self.projects)
+        showing = f"  {count}/{total}" if count != total else f"  {total}"
+        self.query_one("#sort-label", Static).update(f"Sort: {key} {arrow}{showing}")
+
+    # ── Selected project helper ────────────────────────
+
+    def _get_selected_project(self) -> Project | None:
+        try:
+            ol = self.query_one("#project-list", OptionList)
+        except Exception:
+            return None
+        idx = ol.highlighted
+        if idx is not None and 0 <= idx < len(self._filtered):
+            return self._filtered[idx]
+        return None
 
     # ── Key Actions ────────────────────────────────────
 
@@ -629,23 +642,39 @@ class TboardApp(App):
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "search-input":
             self.search_query = event.value.strip()
-            self._update_table()
+            self._rebuild_cards()
 
     def action_cycle_sort(self) -> None:
         self.sort_index = (self.sort_index + 1) % len(self.SORT_KEYS)
         self.sort_asc = True
-        self._update_table()
-        key = self.SORT_KEYS[self.sort_index]
-        self.notify(f"Sort: {key}")
+        self._rebuild_cards()
+        self.notify(f"Sort: {self.SORT_KEYS[self.sort_index]}")
+
+    # ── Open in editor ─────────────────────────────────
+
+    def action_open_editor(self) -> None:
+        project = self._get_selected_project()
+        if not project:
+            self.notify("No project selected", severity="warning")
+            return
+        editor = os.environ.get("EDITOR") or os.environ.get("VISUAL")
+        if not editor:
+            for cmd in ("code", "zed", "cursor", "vim", "nvim", "nano"):
+                if shutil.which(cmd):
+                    editor = cmd
+                    break
+        if not editor:
+            self.notify("Set $EDITOR env var", severity="error")
+            return
+        subprocess.Popen([editor, str(project.path)])
+        self.notify(f"Opening {project.name} in {Path(editor).stem}")
 
     # ── Create ─────────────────────────────────────────
 
     def action_new_project(self) -> None:
         def on_result(result: tuple[str, str] | None) -> None:
             if result:
-                name, tpl = result
-                self._do_create(name, tpl)
-
+                self._do_create(*result)
         self.push_screen(CreateModal(), callback=on_result)
 
     @work(thread=True)
@@ -654,87 +683,68 @@ class TboardApp(App):
         self.call_from_thread(self.notify, msg, severity="information" if ok else "error")
         if ok:
             self.projects = scan(self.workspace, skip=self.skip_dirs)
-            self.call_from_thread(self._update_stats)
-            self.call_from_thread(self._update_table)
+            self.call_from_thread(self._start_metric_animation)
+            self.call_from_thread(self._rebuild_cards)
 
     # ── Clone ──────────────────────────────────────────
 
     def action_clone_repo(self) -> None:
         def on_result(result: tuple[str, str | None] | None) -> None:
             if result:
-                url, name = result
-                self._do_clone(url, name)
-
+                self._do_clone(*result)
         self.push_screen(CloneModal(), callback=on_result)
 
     @work(thread=True)
     def _do_clone(self, url: str, name: str | None) -> None:
-        self.call_from_thread(self.notify, "Cloning repository...")
+        self.call_from_thread(self.notify, "Cloning...")
         ok, msg = clone_repo(self.workspace, url, name)
         self.call_from_thread(self.notify, msg, severity="information" if ok else "error")
         if ok:
             self.projects = scan(self.workspace, skip=self.skip_dirs)
-            self.call_from_thread(self._update_stats)
-            self.call_from_thread(self._update_table)
+            self.call_from_thread(self._start_metric_animation)
+            self.call_from_thread(self._rebuild_cards)
 
     # ── Clean ──────────────────────────────────────────
 
     def action_clean_cache(self) -> None:
-        table = self.query_one(DataTable)
-        row_idx = table.cursor_row
-        filtered = self._get_filtered()
-        if not filtered or row_idx < 0 or row_idx >= len(filtered):
-            self.notify("Select a project first (use ↑↓)", severity="warning")
+        project = self._get_selected_project()
+        if not project:
+            self.notify("Select a project first (↑↓)", severity="warning")
             return
-        project = filtered[row_idx]
         available = [t for t in CLEANABLE if (project.path / t).is_dir()]
         if not available:
             self.notify(f"Nothing to clean in {project.name}")
             return
-
         def on_result(targets: list[str] | None) -> None:
             if targets:
                 self._do_clean(project, targets)
-
         self.push_screen(CleanModal(project.name, available), callback=on_result)
 
     @work(thread=True)
     def _do_clean(self, project: Project, targets: list[str]) -> None:
-        freed, cleaned = clean_cache(project.path, targets)
-        self.call_from_thread(
-            self.notify,
-            f"Freed {fmt_bytes(freed)} from {project.name}",
-            severity="information",
-        )
+        freed, _ = clean_cache(project.path, targets)
+        self.call_from_thread(self.notify, f"Freed {fmt_bytes(freed)} from {project.name}", severity="information")
         self.projects = scan(self.workspace, skip=self.skip_dirs)
-        self.call_from_thread(self._update_stats)
-        self.call_from_thread(self._update_table)
+        self.call_from_thread(self._start_metric_animation)
+        self.call_from_thread(self._rebuild_cards)
 
     def action_clean_all(self) -> None:
         def on_confirm(yes: bool) -> None:
             if yes:
                 self._do_clean_all()
-
         self.push_screen(
-            ConfirmModal("[bold]Clean ALL caches[/bold] across every project?\nThis removes node_modules, __pycache__, dist, build, etc."),
+            ConfirmModal("[bold]Clean ALL caches[/bold] across every project?\nRemoves node_modules, __pycache__, dist, build, etc."),
             callback=on_confirm,
         )
 
     @work(thread=True)
     def _do_clean_all(self) -> None:
         self.call_from_thread(self.notify, "Cleaning all caches...")
-        total_freed = 0
-        for p in self.projects:
-            freed, _ = clean_cache(p.path)
-            total_freed += freed
-        self.call_from_thread(
-            self.notify,
-            f"All caches cleaned — freed {fmt_bytes(total_freed)}",
-            severity="information",
-        )
+        total_freed = sum(clean_cache(p.path)[0] for p in self.projects)
+        self.call_from_thread(self.notify, f"Freed {fmt_bytes(total_freed)}", severity="information")
         self.projects = scan(self.workspace, skip=self.skip_dirs)
-        self.call_from_thread(self._update_stats)
-        self.call_from_thread(self._update_table)
+        self.call_from_thread(self._start_metric_animation)
+        self.call_from_thread(self._rebuild_cards)
 
     # ── Fetch Git ──────────────────────────────────────
 
@@ -745,14 +755,10 @@ class TboardApp(App):
     def _do_fetch(self) -> None:
         self.call_from_thread(self.notify, "Fetching all git repos...")
         count = sum(1 for p in self.projects if p.git and git_fetch(p.path))
-        self.call_from_thread(
-            self.notify,
-            f"Fetched {count} repos",
-            severity="information",
-        )
+        self.call_from_thread(self.notify, f"Fetched {count} repos", severity="information")
         self.projects = scan(self.workspace, skip=self.skip_dirs)
-        self.call_from_thread(self._update_stats)
-        self.call_from_thread(self._update_table)
+        self.call_from_thread(self._start_metric_animation)
+        self.call_from_thread(self._rebuild_cards)
 
 
 # ── Entry Point ───────────────────────────────────────
@@ -760,7 +766,6 @@ class TboardApp(App):
 
 def main() -> None:
     import argparse
-
     from tboard import __version__
 
     parser = argparse.ArgumentParser(
@@ -768,19 +773,16 @@ def main() -> None:
         description="\u26a1 Tboard \u2014 Terminal Project Monitor",
     )
     parser.add_argument(
-        "path",
-        nargs="?",
+        "path", nargs="?",
         default=os.environ.get("TBOARD_ROOT", "."),
         help="workspace directory to monitor (default: cwd or TBOARD_ROOT env)",
     )
     parser.add_argument(
-        "--skip",
-        default=None,
+        "--skip", default=None,
         help="comma-separated dir names to skip (default: TBOARD_SKIP env)",
     )
     parser.add_argument(
-        "--version", "-V",
-        action="version",
+        "--version", "-V", action="version",
         version=f"tboard {__version__}",
     )
     args = parser.parse_args()
@@ -793,6 +795,5 @@ def main() -> None:
     skip: set[str] | None = None
     if args.skip is not None:
         skip = {s.strip() for s in args.skip.split(",") if s.strip()}
-    # If --skip not given, scan() reads TBOARD_SKIP env internally
 
     TboardApp(workspace=workspace, skip_dirs=skip).run()
