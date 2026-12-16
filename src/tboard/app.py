@@ -69,7 +69,7 @@ class MetricBox(Static):
     DEFAULT_CSS = """
     MetricBox {
         width: 1fr;
-        height: 5;
+        height: 100%;
         content-align: center middle;
         text-align: center;
         border: round $primary-lighten-2;
@@ -87,6 +87,9 @@ class MetricBox(Static):
         self._target: int = 0
         self._current: int = 0
         self._is_bytes: bool = False
+
+    def on_mount(self) -> None:
+        self._render_value()
 
     def set_value(self, value: int, is_bytes: bool = False) -> None:
         self._target = value
@@ -366,10 +369,9 @@ class TboardApp(App):
 
     #metrics-bar {
         dock: top;
-        height: 5;
-        padding: 0 0;
+        height: 7;
+        padding: 1 1;
     }
-    #metrics-bar Horizontal { height: 5; }
 
     #search-bar {
         dock: top;
