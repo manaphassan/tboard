@@ -48,7 +48,7 @@ LOGO_LINES = [
     " █  █▄█ █▄█ █▀█ █▀▄ █▄▀",
 ]
 LOGO_FLAT = "\n".join(LOGO_LINES)
-TAGLINE = "Terminal Project Monitor  v0.1"
+TAGLINE = "Terminal Project Monitor  v0.2"
 SPINNER = "⣾⣽⣻⢿⡿⣟⣯⣷"
 GLITCH = "░▒▓█▄▀│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╳╲╱⌐¬¦±≡≈"
 REFRESH_INTERVAL = 60
