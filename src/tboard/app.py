@@ -370,13 +370,11 @@ class TboardApp(App):
     Screen { background: $surface; }
 
     #metrics-bar {
-        dock: top;
         height: 7;
         padding: 1 1;
     }
 
     #search-bar {
-        dock: top;
         height: 3;
         padding: 0 1;
         background: $panel;
