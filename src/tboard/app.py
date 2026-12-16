@@ -389,6 +389,12 @@ class TboardApp(App):
         color: $text-muted;
     }
 
+    #col-header {
+        height: 1;
+        padding: 0 1;
+        background: $primary-background;
+        color: $text-muted;
+    }
     #project-list {
         height: 1fr;
         width: 100%;
@@ -435,7 +441,8 @@ class TboardApp(App):
             yield MetricBox("Disk", "blue", id="m-disk")
         with Horizontal(id="search-bar"):
             yield Input(placeholder="Search projects...  (press / to focus)", id="search-input")
-            yield Static("Sort: name ↑", id="sort-label")
+            yield Static("Sort: name \u2191", id="sort-label")
+        yield Static("", id="col-header")
         yield OptionList(id="project-list")
         yield Footer()
 
@@ -543,6 +550,26 @@ class TboardApp(App):
 
         return sorted(projects, key=sort_fn, reverse=not self.sort_asc)
 
+    def _col_widths(self) -> dict[str, int]:
+        """Compute column widths from actual data, with padding."""
+        projects = self._filtered or self.projects
+        w_name = max((len(p.name) for p in projects), default=8) + 2
+        w_name = max(min(w_name, 24), 10)
+        w_branch = max((len(p.git.branch) if p.git else 0 for p in projects), default=6) + 2
+        w_branch = max(min(w_branch, 18), 8)
+        return {"dot": 2, "name": w_name, "branch": w_branch, "sync": 10, "graph": 8, "age": 8, "tech": 3}
+
+    def _build_header(self, cw: dict[str, int]) -> Text:
+        t = Text()
+        t.append("  ")
+        t.append("Project".ljust(cw["name"]), style="bold")
+        t.append("Branch".ljust(cw["branch"]), style="bold")
+        t.append("Sync".ljust(cw["sync"]), style="bold")
+        t.append("Graph".ljust(cw["graph"]), style="bold")
+        t.append("Age".ljust(cw["age"]), style="bold")
+        t.append("  T", style="bold")
+        return t
+
     @staticmethod
     def _size_bar(value: int, max_val: int, width: int = 16) -> Text:
         """Log-scale size bar so outliers don't flatten the rest."""
@@ -569,37 +596,39 @@ class TboardApp(App):
         bar.append(f" {fmt_bytes(value)}")
         return bar
 
-    def _build_card(self, p: Project, max_size: int) -> Text:
-        """Build 2-line card with aligned columns."""
+    def _build_card(self, p: Project, max_size: int, cw: dict[str, int]) -> Text:
+        """Build 2-line card with dynamic aligned columns."""
         t = Text()
+        wn = cw["name"]
+        wb = cw["branch"]
+        ws = cw["sync"]
+        wg = cw["graph"]
+        wa = cw["age"]
 
-        # Line 1: dot(2) + name(16) + branch(14) + sync(10) + graph(8) + age(8) + tech(3)
         # Status dot
         if p.git and p.git.dirty is True:
-            t.append("● ", style="bold red")
+            t.append("\u25cf ", style="bold red")
         elif p.git and p.git.dirty is False:
-            t.append("● ", style="green")
+            t.append("\u25cf ", style="green")
         else:
             t.append("  ")
 
-        # Name — fixed 16 chars
-        name = p.name[:16].ljust(16)
-        t.append(name, style="bold")
+        # Name
+        t.append(p.name[:wn].ljust(wn), style="bold")
 
-        # Branch — fixed 14 chars
+        # Branch
         if p.git:
-            branch = p.git.branch[:13].ljust(14)
-            t.append(branch, style="cyan")
+            t.append(p.git.branch[:wb].ljust(wb), style="cyan")
         else:
-            t.append("".ljust(14), style="dim")
+            t.append("".ljust(wb), style="dim")
 
-        # Ahead/behind — fixed 10 chars
+        # Sync
         sync_parts: list[str] = []
         if p.git and p.git.ahead:
-            sync_parts.append(f"↑{p.git.ahead}")
+            sync_parts.append(f"\u2191{p.git.ahead}")
         if p.git and p.git.behind:
-            sync_parts.append(f"↓{p.git.behind}")
-        sync_str = " ".join(sync_parts)[:9].ljust(10)
+            sync_parts.append(f"\u2193{p.git.behind}")
+        sync_str = " ".join(sync_parts)[:ws].ljust(ws)
         if p.git and p.git.behind:
             t.append(sync_str, style="bold red")
         elif p.git and p.git.ahead:
@@ -607,18 +636,18 @@ class TboardApp(App):
         else:
             t.append(sync_str, style="dim")
 
-        # Graph nodes — fixed 8 chars
+        # Graph
         if p.graphify and p.graphify.nodes:
             n = p.graphify.nodes
-            ns = f"✓{n / 1000:.1f}k" if n > 999 else f"✓{n}"
-            t.append(ns[:7].ljust(8), style="magenta")
+            ns = f"\u2713{n / 1000:.1f}k" if n > 999 else f"\u2713{n}"
+            t.append(ns[:wg].ljust(wg), style="magenta")
         else:
-            t.append("".ljust(8))
+            t.append("".ljust(wg))
 
-        # Modified — fixed 8 chars
-        t.append(time_ago(p.modified)[:8].ljust(8), style="dim")
+        # Age
+        t.append(time_ago(p.modified)[:wa].ljust(wa), style="dim")
 
-        # Tech icon — 2 chars
+        # Tech icon
         icon = ""
         for tech in p.tech:
             if tech != "unknown":
@@ -628,11 +657,11 @@ class TboardApp(App):
 
         t.append("\n")
 
-        # Line 2: indent(2) + size bar + size text + warning
+        # Line 2: size bar
         t.append("  ")
         t.append_text(self._size_bar(p.size, max_size))
         if p.has_node_modules:
-            t.append(" ⚠", style="yellow")
+            t.append(" \u26a0", style="yellow")
 
         return t
 
@@ -643,9 +672,16 @@ class TboardApp(App):
         ol.clear_options()
         self._filtered = self._get_filtered()
         max_size = max((p.size for p in self._filtered), default=1) or 1
+        cw = self._col_widths()
+
+        # Update column header
+        try:
+            self.query_one("#col-header", Static).update(self._build_header(cw))
+        except Exception:
+            pass
 
         for p in self._filtered:
-            ol.add_option(Option(self._build_card(p, max_size), id=p.name))
+            ol.add_option(Option(self._build_card(p, max_size, cw), id=p.name))
 
         # Restore selection
         if old_idx is not None and self._filtered:
