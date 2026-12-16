@@ -570,41 +570,65 @@ class TboardApp(App):
         return bar
 
     def _build_card(self, p: Project, max_size: int) -> Text:
-        """Build 2-line compact card with visual priority for dirty/behind."""
+        """Build 2-line card with aligned columns."""
         t = Text()
-        is_dirty = p.git and p.git.dirty is True
 
-        # Line 1: status dot + name + git info + tech icon
-        if is_dirty:
+        # Line 1: dot(2) + name(16) + branch(14) + sync(10) + graph(8) + age(8) + tech(3)
+        # Status dot
+        if p.git and p.git.dirty is True:
             t.append("● ", style="bold red")
         elif p.git and p.git.dirty is False:
             t.append("● ", style="green")
         else:
             t.append("  ")
 
-        t.append(p.name, style="bold")
+        # Name — fixed 16 chars
+        name = p.name[:16].ljust(16)
+        t.append(name, style="bold")
 
+        # Branch — fixed 14 chars
         if p.git:
-            t.append(f"  {p.git.branch[:14]}", style="cyan")
-            if p.git.ahead:
-                t.append(f" ↑{p.git.ahead}", style="bold yellow")
-            if p.git.behind:
-                t.append(f" ↓{p.git.behind}", style="bold red")
+            branch = p.git.branch[:13].ljust(14)
+            t.append(branch, style="cyan")
+        else:
+            t.append("".ljust(14), style="dim")
 
+        # Ahead/behind — fixed 10 chars
+        sync_parts: list[str] = []
+        if p.git and p.git.ahead:
+            sync_parts.append(f"↑{p.git.ahead}")
+        if p.git and p.git.behind:
+            sync_parts.append(f"↓{p.git.behind}")
+        sync_str = " ".join(sync_parts)[:9].ljust(10)
+        if p.git and p.git.behind:
+            t.append(sync_str, style="bold red")
+        elif p.git and p.git.ahead:
+            t.append(sync_str, style="bold yellow")
+        else:
+            t.append(sync_str, style="dim")
+
+        # Graph nodes — fixed 8 chars
         if p.graphify and p.graphify.nodes:
-            nodes = p.graphify.nodes
-            ns = f"{nodes / 1000:.1f}k" if nodes > 999 else str(nodes)
-            t.append(f"  ✓{ns}", style="magenta")
+            n = p.graphify.nodes
+            ns = f"✓{n / 1000:.1f}k" if n > 999 else f"✓{n}"
+            t.append(ns[:7].ljust(8), style="magenta")
+        else:
+            t.append("".ljust(8))
 
-        t.append(f"  {time_ago(p.modified)}", style="dim")
+        # Modified — fixed 8 chars
+        t.append(time_ago(p.modified)[:8].ljust(8), style="dim")
 
+        # Tech icon — 2 chars
+        icon = ""
         for tech in p.tech:
-            icon = TECH_ICON.get(tech, "")
-            if icon and tech != "unknown":
-                t.append(f"  {icon}", style=TECH_STYLE.get(tech, "dim"))
+            if tech != "unknown":
+                icon = TECH_ICON.get(tech, "")
+                break
+        t.append(f" {icon}" if icon else "  ", style=TECH_STYLE.get(p.tech[0], "dim"))
+
         t.append("\n")
 
-        # Line 2: size bar
+        # Line 2: indent(2) + size bar + size text + warning
         t.append("  ")
         t.append_text(self._size_bar(p.size, max_size))
         if p.has_node_modules:
