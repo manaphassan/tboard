@@ -70,10 +70,10 @@ class MetricBox(Static):
     MetricBox {
         width: 1fr;
         height: 100%;
-        content-align: center middle;
         text-align: center;
         border: round $primary-lighten-2;
         margin: 0 1;
+        padding: 1 1 0 1;
     }
     MetricBox.--flash {
         border: round $accent;
@@ -97,7 +97,6 @@ class MetricBox(Static):
         self._is_bytes = is_bytes
 
     def animate_tick(self) -> bool:
-        """Advance counter toward target. Returns True when done."""
         if self._current >= self._target:
             return True
         step = max(1, (self._target - self._current) // 4)
@@ -120,8 +119,11 @@ class MetricBox(Static):
         elif v > 999:
             s = f"{v / 1000:.1f}k"
         else:
-            s = str(v)
-        self.update(f"[bold {self._color}]{s}[/bold {self._color}]\n[dim]{self._label}[/dim]")
+            s = str(v) if v else "\u2014"
+        self.update(Text.from_markup(
+            f"[bold {self._color}]{s}[/]\n[dim]{self._label}[/]",
+            justify="center",
+        ))
 
 
 # ── Splash Screen ─────────────────────────────────────
@@ -389,7 +391,10 @@ class TboardApp(App):
         color: $text-muted;
     }
 
-    #project-list { height: 1fr; }
+    #project-list {
+        height: 1fr;
+        width: 100%;
+    }
     """
 
     BINDINGS = [
@@ -570,21 +575,19 @@ class TboardApp(App):
         """Build 2-line compact card with visual priority for dirty/behind."""
         t = Text()
         is_dirty = p.git and p.git.dirty is True
-        is_behind = p.git and p.git.behind
 
-        # Line 1: status dot + name + git info + tech icon (right)
+        # Line 1: status dot + name + git info + tech icon
         if is_dirty:
-            t.append(" ● ", style="bold red")
+            t.append("● ", style="bold red")
         elif p.git and p.git.dirty is False:
-            t.append(" ● ", style="green")
+            t.append("● ", style="green")
         else:
-            t.append("   ")
+            t.append("  ")
 
         t.append(p.name, style="bold")
-        t.append("  ")
 
         if p.git:
-            t.append(p.git.branch[:14], style="cyan")
+            t.append(f"  {p.git.branch[:14]}", style="cyan")
             if p.git.ahead:
                 t.append(f" ↑{p.git.ahead}", style="bold yellow")
             if p.git.behind:
@@ -597,15 +600,14 @@ class TboardApp(App):
 
         t.append(f"  {time_ago(p.modified)}", style="dim")
 
-        # Tech icon pushed to end of line 1
         for tech in p.tech:
             icon = TECH_ICON.get(tech, "")
             if icon and tech != "unknown":
                 t.append(f"  {icon}", style=TECH_STYLE.get(tech, "dim"))
         t.append("\n")
 
-        # Line 2: size bar + size text + warnings
-        t.append("   ")
+        # Line 2: size bar
+        t.append("  ")
         t.append_text(self._size_bar(p.size, max_size))
         if p.has_node_modules:
             t.append(" ⚠", style="yellow")
